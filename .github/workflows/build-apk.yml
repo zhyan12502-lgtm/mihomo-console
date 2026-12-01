@@ -1,0 +1,77 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: APK variant
+        type: choice
+        required: false
+        default: release
+        options: [release, debug]
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - run: npm ci
+      - run: npm test -- --run
+      - run: npm run test:proxy
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Assemble and verify APK
+        id: apk
+        working-directory: android
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.build_type || 'release' }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          variant=debug
+          if [[ "$REQUESTED" == release && -n "$KEYSTORE_B64" && -n "$RELEASE_STORE_PASSWORD" && -n "$RELEASE_KEY_ALIAS" && -n "$RELEASE_KEY_PASSWORD" ]]; then
+            umask 077
+            RELEASE_STORE_FILE=$(mktemp "$RUNNER_TEMP/release-XXXXXX.jks")
+            export RELEASE_STORE_FILE
+            trap 'rm -f "$RELEASE_STORE_FILE"' EXIT
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RELEASE_STORE_FILE"
+            variant=release
+          else
+            unset RELEASE_STORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD
+          fi
+          unset KEYSTORE_B64
+          echo "Building $variant APK"
+          chmod +x gradlew
+          ./gradlew --no-daemon ":app:assemble${variant^}"
+          apk="app/build/outputs/apk/$variant/app-$variant.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          name="mihomo-console-$variant.apk"
+          cp "$apk" "$RUNNER_TEMP/$name"
+          sha256sum "$RUNNER_TEMP/$name"
+          stat --printf='%n (%s bytes)\n' "$RUNNER_TEMP/$name"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "file=$RUNNER_TEMP/$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name }}
+          path: ${{ steps.apk.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error

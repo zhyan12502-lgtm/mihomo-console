@@ -1,0 +1,26 @@
+node_modules/
+dist/
+.env.local
+.env.*.local
+*.tsbuildinfo
+*.log
+coverage/
+.cache/
+
+# Local Android signing material and controller credentials
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.jks.*
+*.keystore.*
+keystore.properties
+signing.properties
+key.properties
+local.properties
+.env
+.env.*
+!.env.example
+.secrets/
