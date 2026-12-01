@@ -27,13 +27,55 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - run: npm ci
+      - name: Prepare Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            for candidate in "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager; do
+              if [[ -x "$candidate" ]]; then
+                SDKMANAGER="$candidate"
+                break
+              fi
+            done
+          fi
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            echo "::error::No executable sdkmanager under $ANDROID_HOME/cmdline-tools"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          missing=()
+          if [[ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]]; then
+            missing+=('platforms;android-35')
+          fi
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt2" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            missing+=('build-tools;35.0.0')
+          fi
+          if (( ${#missing[@]} )); then
+            "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "${missing[@]}"
+          fi
+      - name: Install and verify Linux build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_native_tools() {
+            node -e "require('@rollup/rollup-linux-x64-gnu'); require.resolve('@esbuild/linux-x64/bin/esbuild'); require('esbuild').transformSync('1')"
+          }
+          if ! npm ci --include=optional || ! check_native_tools; then
+            echo "::warning::Retrying dependency installation with a fresh Linux lockfile"
+            rm -rf node_modules
+            rm -f package-lock.json
+            npm install --include=optional --no-audit --no-fund
+            check_native_tools
+          fi
       - run: npm test -- --run
       - run: npm run test:proxy
       - run: npm run build
       - run: npx cap sync android
+      - run: chmod +x android/gradlew
       - name: Assemble and verify APK
         id: apk
         working-directory: android
@@ -59,7 +101,6 @@ jobs:
           fi
           unset KEYSTORE_B64
           echo "Building $variant APK"
-          chmod +x gradlew
           ./gradlew --no-daemon ":app:assemble${variant^}"
           apk="app/build/outputs/apk/$variant/app-$variant.apk"
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
